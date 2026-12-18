@@ -28,14 +28,15 @@ export interface ParsedStockRow {
   batch_number: string;
   packs: number;
   unit_price_kzt: number;
-  expiry_date: string;
+  expiry_date: string;  trade_name: string;
+  manufacturer: string;
 }
 
 function findCol(row: Record<string, unknown>, candidates: string[]): string {
   const entries = Object.entries(row);
   for (const cand of candidates) {
     const low = cand.toLowerCase();
-    const hit = entries.find(([k]) => k.toLowerCase().includes(low));
+    const hit = entries.find(([k, v]) => k.toLowerCase().includes(low) && v !== undefined && v !== null && String(v).trim() !== "");
     if (hit && hit[1] !== undefined && hit[1] !== null) {
       return String(hit[1]).trim();
     }
@@ -116,8 +117,17 @@ export async function parseStockExcel(file: File): Promise<ParsedStockRow[]> {
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
 
   const results: ParsedStockRow[] = [];
+  const TRADE_KEYS = ["торговое наименование", "торговое название", "торговое имя", "сауда атауы", "бренд", "trade"];
+  const MANUF_KEYS = ["производитель", "өндіруші", "завод", "manufacturer"];
   for (const row of rawRows) {
-    const mnn = findCol(row, ["мнн", "наименование", "атауы"]);
+    // Skip trade-name / manufacturer columns when locating the MNN column ("Торговое наименование" also contains "наименование")
+    const mnnRow: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      const kl = k.toLowerCase();
+      if (TRADE_KEYS.some((x) => kl.includes(x)) || MANUF_KEYS.some((x) => kl.includes(x))) continue;
+      mnnRow[k] = v;
+    }
+    const mnn = findCol(mnnRow, ["мнн", "наименование", "атауы"]);
     if (!mnn) continue;
     const desc = findCol(row, ["описание", "характеристика", "доза"]) || "Стандарт";
     const packing = findCol(row, ["фасовка"]) || "№30";
@@ -125,8 +135,10 @@ export async function parseStockExcel(file: File): Promise<ParsedStockRow[]> {
     const packs = Math.max(1, Number(findCol(row, ["количество", "остаток", "саны"])) || 10);
     const price = Math.max(100, Number(findCol(row, ["цена", "бағасы", "тенге"])) || 5000);
     const expiry = normalizeDate(findCol(row, ["срок", "годности", "мерзімі"]));
+    const tradeName = findCol(row, TRADE_KEYS);
+    const manufacturer = findCol(row, MANUF_KEYS);
 
-    results.push({ mnn, description: desc, packing, batch_number: batch, packs, unit_price_kzt: price, expiry_date: expiry });
+    results.push({ mnn, description: desc, packing, batch_number: batch, packs, unit_price_kzt: price, expiry_date: expiry, trade_name: tradeName, manufacturer });
   }
   return results;
 }
@@ -186,6 +198,8 @@ export function downloadSampleStockTemplate(): void {
   const rows = [
     {
       "МНН / Наименование": "Леветирацетам",
+      "Торговое наименование": "Кеппра",
+      "Производитель": "UCB Pharma",
       "Описание / Характеристика": "Таблетки, покрытые пленочной оболочкой, 500 мг",
       "Фасовка": "№60",
       "Серия / Партия": "LV-2026-NEW1",
@@ -195,6 +209,8 @@ export function downloadSampleStockTemplate(): void {
     },
     {
       "МНН / Наименование": "Эмпаглифлозин",
+      "Торговое наименование": "Джардинс",
+      "Производитель": "Boehringer Ingelheim",
       "Описание / Характеристика": "Таблетки, покрытые пленочной оболочкой, 25 мг",
       "Фасовка": "№30",
       "Серия / Партия": "EM-2026-NEW2",

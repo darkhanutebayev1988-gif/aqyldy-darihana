@@ -1283,6 +1283,7 @@ apiRouter.get("/stock", authMiddleware, (req, res) => {
   const category = req.query.category ? String(req.query.category) : "all";
 
   let sql = `SELECT sb.id, sb.clinic_id, sb.drug_id, sb.batch_number, sb.packs, sb.unit_price_kzt, sb.expiry_date,
+                    COALESCE(sb.trade_name, '') AS trade_name, COALESCE(sb.manufacturer, '') AS manufacturer,
                     d.mnn, d.description, d.packing, d.unit_type, d.category, d.storage_temp, d.attributes_json,
                     c.code AS clinic_code, c.name_kk AS clinic_name_kk, c.name_ru AS clinic_name_ru
              FROM stock_batches sb
@@ -1348,8 +1349,79 @@ apiRouter.get("/stock", authMiddleware, (req, res) => {
   });
 
   const activeIds = activeDrugIdsForScope(user);
+  const visibleBatches = enriched.filter((b) => activeIds.has(b.drug_id));
+  const itemMap = new Map<string, any>();
+  for (const b of visibleBatches) {
+    const key = b.clinic_id + ":" + b.drug_id;
+    let it = itemMap.get(key);
+    if (!it) {
+      const rs = resMap.get(key);
+      const drugInfo = queryOne<{ trade_names: string }>("SELECT COALESCE(trade_names, '') AS trade_names FROM drugs WHERE id = ?", b.drug_id);
+      it = {
+        clinic_id: b.clinic_id,
+        clinic_code: b.clinic_code,
+        clinic_name_kk: b.clinic_name_kk,
+        clinic_name_ru: b.clinic_name_ru,
+        drug_id: b.drug_id,
+        mnn: b.mnn,
+        description: b.description,
+        unit_type: b.unit_type,
+        category: b.category,
+        storage_temp: b.storage_temp,
+        catalog_trade_names: drugInfo?.trade_names ?? "",
+        total_stock: 0,
+        reserved_packs: rs?.reserved_packs ?? 0,
+        free_reserve: 0,
+        reserve_deficit: rs?.reserve_deficit ?? 0,
+        earliest_expiry: b.expiry_date,
+        total_value_kzt: 0,
+        batches: [] as any[]
+      };
+      itemMap.set(key, it);
+    }
+    it.total_stock += Number(b.packs);
+    it.total_value_kzt += b.total_value_kzt;
+    if (b.expiry_date < it.earliest_expiry) it.earliest_expiry = b.expiry_date;
+    it.batches.push({
+      id: b.id,
+      batch_number: b.batch_number,
+      expiry_date: b.expiry_date,
+      quantity: Number(b.packs),
+      packs: Number(b.packs),
+      trade_name: (b as any).trade_name ?? "",
+      manufacturer: (b as any).manufacturer ?? "",
+      days_left: b.days_left,
+      alert_level: b.alert_level,
+      unit_price_kzt: b.unit_price_kzt
+    });
+  }
+  for (const rs of summary) {
+    const key = rs.clinic_id + ":" + rs.drug_id;
+    if (!clinicIds.includes(rs.clinic_id) || itemMap.has(key) || !activeIds.has(rs.drug_id)) continue;
+    if (category && category !== "all") {
+      if (category === "medical_device" ? !["medical_device", "consumable"].includes(rs.category) : rs.category !== category) continue;
+    }
+    const drugInfo = queryOne<{ trade_names: string }>("SELECT COALESCE(trade_names, '') AS trade_names FROM drugs WHERE id = ?", rs.drug_id);
+    itemMap.set(key, {
+      clinic_id: rs.clinic_id, clinic_code: rs.clinic_code, clinic_name_kk: rs.clinic_name_kk, clinic_name_ru: rs.clinic_name_ru,
+      drug_id: rs.drug_id, mnn: rs.mnn, description: rs.description, unit_type: rs.unit_type, category: rs.category, storage_temp: rs.storage_temp,
+      catalog_trade_names: drugInfo?.trade_names ?? "", total_stock: 0, reserved_packs: rs.reserved_packs, free_reserve: rs.free_reserve,
+      reserve_deficit: rs.reserve_deficit, earliest_expiry: null, total_value_kzt: 0, batches: []
+    });
+  }
+  const items = Array.from(itemMap.values()).map((it) => {
+    it.free_reserve = Math.max(0, it.total_stock - it.reserved_packs);
+    const days = it.earliest_expiry ? daysUntil(it.earliest_expiry) : null;
+    it.earliest_days_left = days;
+    it.alert_level = days === null ? "green" : days <= 30 ? "red" : days <= 90 ? "amber" : "green";
+    it.trade_breakdown = buildTradeBreakdown(it.batches);
+    return it;
+  }).sort((a, b) => a.mnn.localeCompare(b.mnn) || a.description.localeCompare(b.description));
+
   res.json({
-    batches: enriched.filter((b) => activeIds.has(b.drug_id)),
+    batches: visibleBatches,
+    items,
+    canEdit: canEditStock(user),
     activeCatalogCount: activeIds.size,
     totals: {
       redValueKzt,
@@ -1358,6 +1430,202 @@ apiRouter.get("/stock", authMiddleware, (req, res) => {
       atRiskKzt: redValueKzt + amberValueKzt
     }
   });
+});
+
+
+// ---------------- STOCK BATCHES BY TRADE NAME (two-level breakdown) ----------------
+
+interface StockBatchRow {
+  id: number;
+  clinic_id: number;
+  drug_id: number;
+  batch_number: string;
+  packs: number;
+  unit_price_kzt: number;
+  expiry_date: string;
+  trade_name: string;
+  manufacturer: string;
+  mnn: string;
+  description: string;
+  unit_type: string;
+  clinic_code: string;
+  clinic_name_kk: string;
+  clinic_name_ru: string;
+  [k: string]: unknown;
+}
+
+function buildTradeBreakdown(batches: Array<{ id: number; trade_name: string; manufacturer: string; batch_number: string; expiry_date: string; packs: number }>) {
+  const groups = new Map<string, {
+    trade_name: string;
+    manufacturer: string;
+    total_packs: number;
+    earliest_expiry: string;
+    batches: Array<{ id: number; batch_number: string; expiry_date: string; quantity: number; days_left: number; alert_level: string }>;
+  }>();
+  for (const b of batches) {
+    const trade = (b.trade_name || "").trim();
+    const manuf = (b.manufacturer || "").trim();
+    const key = trade.toLowerCase() + "||" + manuf.toLowerCase();
+    let g = groups.get(key);
+    if (!g) {
+      g = { trade_name: trade, manufacturer: manuf, total_packs: 0, earliest_expiry: b.expiry_date, batches: [] };
+      groups.set(key, g);
+    }
+    const days = daysUntil(b.expiry_date);
+    g.total_packs += Number(b.packs);
+    if (b.expiry_date < g.earliest_expiry) g.earliest_expiry = b.expiry_date;
+    g.batches.push({ id: b.id, batch_number: b.batch_number, expiry_date: b.expiry_date, quantity: Number(b.packs), days_left: days, alert_level: days <= 30 ? "red" : days <= 90 ? "amber" : "green" });
+  }
+  return Array.from(groups.values()).sort((a, b) => b.total_packs - a.total_packs || a.trade_name.localeCompare(b.trade_name));
+}
+
+function loadStockBatchRows(clinicIds: number[]): StockBatchRow[] {
+  if (clinicIds.length === 0) return [];
+  const ph = clinicPlaceholders(clinicIds);
+  return queryAll<StockBatchRow>(
+    "SELECT sb.id, sb.clinic_id, sb.drug_id, sb.batch_number, sb.packs, sb.unit_price_kzt, sb.expiry_date," +
+      " COALESCE(sb.trade_name, '') AS trade_name, COALESCE(sb.manufacturer, '') AS manufacturer," +
+      " d.mnn, d.description, d.unit_type, c.code AS clinic_code, c.name_kk AS clinic_name_kk, c.name_ru AS clinic_name_ru" +
+      " FROM stock_batches sb JOIN drugs d ON d.id = sb.drug_id JOIN clinics c ON c.id = sb.clinic_id" +
+      " WHERE sb.clinic_id IN (" + ph + ") AND sb.packs > 0 ORDER BY sb.expiry_date ASC",
+    ...clinicIds
+  );
+}
+
+function tradePillsForClinics(clinicIds: number[]): Map<string, Array<{ trade_name: string; manufacturer: string; packs: number }>> {
+  const map = new Map<string, Array<{ trade_name: string; manufacturer: string; packs: number }>>();
+  for (const b of loadStockBatchRows(clinicIds)) {
+    const trade = (b.trade_name || "").trim();
+    if (!trade) continue;
+    const key = b.clinic_id + ":" + b.drug_id;
+    const arr = map.get(key) ?? [];
+    const hit = arr.find((x) => x.trade_name.toLowerCase() === trade.toLowerCase());
+    if (hit) hit.packs += Number(b.packs);
+    else arr.push({ trade_name: trade, manufacturer: (b.manufacturer || "").trim(), packs: Number(b.packs) });
+    map.set(key, arr);
+  }
+  return map;
+}
+
+const STOCK_EDIT_ROLES = ["republic_admin", "oblast_admin", "city_admin", "clinic_leadership", "clinic_admin", "pharmacist"];
+
+function canEditStock(user: AuthUser): boolean {
+  return STOCK_EDIT_ROLES.includes(user.role);
+}
+
+function normalizeExpiryInput(v: unknown): string | null {
+  const s = String(v ?? "").trim();
+  const dmy = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (dmy) return dmy[3] + "-" + dmy[2].padStart(2, "0") + "-" + dmy[1].padStart(2, "0");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return null;
+}
+
+apiRouter.post("/stock/batches", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!canEditStock(user)) {
+    res.status(403).json({ error: "Қалдық қосуға құқығыңыз жоқ / Нет прав на добавление остатков" });
+    return;
+  }
+  const clinicIds = getAccessibleClinicIds(user);
+  const clinicId = Number(req.body?.clinic_id) || user.clinic_id || (clinicIds.length === 1 ? clinicIds[0] : 0);
+  if (!clinicId || !clinicIds.includes(clinicId)) {
+    res.status(403).json({ error: "Емхананы таңдаңыз немесе бұл емханаға құқығыңыз жоқ / Выберите поликлинику или нет доступа" });
+    return;
+  }
+  const drugId = Number(req.body?.drug_id);
+  const drug = drugId ? queryOne<{ id: number }>("SELECT id FROM drugs WHERE id = ?", drugId) : undefined;
+  if (!drug) {
+    res.status(400).json({ error: "Дәріні (МНН) таңдаңыз / Выберите препарат (МНН)" });
+    return;
+  }
+  const quantity = Math.floor(Number(req.body?.quantity ?? req.body?.packs));
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    res.status(400).json({ error: "Саны 0-ден үлкен болуы керек / Количество должно быть больше 0" });
+    return;
+  }
+  const expiry = normalizeExpiryInput(req.body?.expiry_date);
+  if (!expiry) {
+    res.status(400).json({ error: "Жарамдылық мерзімін көрсетіңіз / Укажите срок годности" });
+    return;
+  }
+  const price = Math.max(0, Math.floor(Number(req.body?.unit_price_kzt) || 0)) ||
+    (queryOne<{ unit_price_kzt: number }>("SELECT unit_price_kzt FROM drugs WHERE id = ?", drugId)?.unit_price_kzt ?? 0);
+  const batchNumber = String(req.body?.batch_number ?? "").trim() || "MAN-" + Date.now().toString().slice(-6);
+  const ins = runSql(
+    "INSERT INTO stock_batches (clinic_id, drug_id, batch_number, packs, unit_price_kzt, expiry_date, trade_name, manufacturer) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    clinicId,
+    drugId,
+    batchNumber,
+    quantity,
+    price,
+    expiry,
+    String(req.body?.trade_name ?? "").trim(),
+    String(req.body?.manufacturer ?? "").trim()
+  );
+  activateForClinic(clinicId, drugId, user.id);
+  res.status(201).json({ ok: true, id: Number(ins.lastInsertRowid) });
+});
+
+apiRouter.patch("/stock/batches/:id", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!canEditStock(user)) {
+    res.status(403).json({ error: "Қалдықты өзгертуге құқығыңыз жоқ / Нет прав на изменение остатков" });
+    return;
+  }
+  const clinicIds = getAccessibleClinicIds(user);
+  const batch = queryOne<{ id: number; clinic_id: number; batch_number: string; packs: number; expiry_date: string; trade_name: string; manufacturer: string }>(
+    "SELECT id, clinic_id, batch_number, packs, expiry_date, COALESCE(trade_name, '') AS trade_name, COALESCE(manufacturer, '') AS manufacturer FROM stock_batches WHERE id = ?",
+    Number(req.params.id)
+  );
+  if (!batch || !clinicIds.includes(batch.clinic_id)) {
+    res.status(404).json({ error: "Партия табылмады / Партия не найдена" });
+    return;
+  }
+  const b = req.body ?? {};
+  let packs = batch.packs;
+  if (b.quantity !== undefined || b.packs !== undefined) {
+    packs = Math.floor(Number(b.quantity ?? b.packs));
+    if (!Number.isFinite(packs) || packs < 0) {
+      res.status(400).json({ error: "Саны теріс болмауы керек / Количество не может быть отрицательным" });
+      return;
+    }
+  }
+  let expiry = batch.expiry_date;
+  if (b.expiry_date !== undefined) {
+    const e = normalizeExpiryInput(b.expiry_date);
+    if (!e) {
+      res.status(400).json({ error: "Жарамдылық мерзімі қате / Неверный срок годности" });
+      return;
+    }
+    expiry = e;
+  }
+  runSql(
+    "UPDATE stock_batches SET batch_number = ?, packs = ?, expiry_date = ?, trade_name = ?, manufacturer = ?, updated_at = datetime('now') WHERE id = ?",
+    b.batch_number !== undefined ? String(b.batch_number).trim() || batch.batch_number : batch.batch_number,
+    packs,
+    expiry,
+    b.trade_name !== undefined ? String(b.trade_name).trim() : batch.trade_name,
+    b.manufacturer !== undefined ? String(b.manufacturer).trim() : batch.manufacturer,
+    batch.id
+  );
+  res.json({ ok: true, id: batch.id });
+});
+
+apiRouter.delete("/stock/batches/:id", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!canEditStock(user)) {
+    res.status(403).json({ error: "Қалдықты жоюға құқығыңыз жоқ / Нет прав на удаление остатков" });
+    return;
+  }
+  const clinicIds = getAccessibleClinicIds(user);
+  const batch = queryOne<{ id: number; clinic_id: number }>("SELECT id, clinic_id FROM stock_batches WHERE id = ?", Number(req.params.id));
+  if (!batch || !clinicIds.includes(batch.clinic_id)) {
+    res.status(404).json({ error: "Партия табылмады / Партия не найдена" });
+    return;
+  }
+  runSql("DELETE FROM stock_batches WHERE id = ?", batch.id);
+  res.json({ ok: true, id: batch.id });
 });
 
 // ---------------- SMART SURPLUS / DEFICIT REDISTRIBUTION ----------------
@@ -1543,11 +1811,11 @@ apiRouter.patch("/redistributions/:id/confirm", authMiddleware, (req, res) => {
     // Deduct from donor batch (specific batch or earliest-expiring batch)
     const donorBatch = rec.batch_id
       ? queryOne<{ id: number; packs: number; batch_number: string; expiry_date: string }>(
-          "SELECT id, packs, batch_number, expiry_date FROM stock_batches WHERE id = ?",
+          "SELECT id, packs, batch_number, expiry_date, COALESCE(trade_name, '') AS trade_name, COALESCE(manufacturer, '') AS manufacturer FROM stock_batches WHERE id = ?",
           rec.batch_id
         )
       : queryOne<{ id: number; packs: number; batch_number: string; expiry_date: string }>(
-          "SELECT id, packs, batch_number, expiry_date FROM stock_batches WHERE clinic_id = ? AND drug_id = ? AND packs > 0 ORDER BY expiry_date ASC LIMIT 1",
+          "SELECT id, packs, batch_number, expiry_date, COALESCE(trade_name, '') AS trade_name, COALESCE(manufacturer, '') AS manufacturer FROM stock_batches WHERE clinic_id = ? AND drug_id = ? AND packs > 0 ORDER BY expiry_date ASC LIMIT 1",
           rec.from_clinic_id,
           rec.drug_id
         );
@@ -1563,14 +1831,16 @@ apiRouter.patch("/redistributions/:id/confirm", authMiddleware, (req, res) => {
 
     // Credit receiving clinic
     runSql(
-      `INSERT INTO stock_batches (clinic_id, drug_id, batch_number, packs, unit_price_kzt, expiry_date)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO stock_batches (clinic_id, drug_id, batch_number, packs, unit_price_kzt, expiry_date, trade_name, manufacturer)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       rec.to_clinic_id,
       rec.drug_id,
       batchNum,
       rec.packs,
       rec.unit_price_kzt,
-      expiryDate
+      expiryDate,
+      donorBatch ? ((donorBatch as any).trade_name ?? "") : "",
+      donorBatch ? ((donorBatch as any).manufacturer ?? "") : ""
     );
 
     runSql("UPDATE redistributions SET status = 'completed', confirmed_by = ?, updated_at = datetime('now') WHERE id = ?", user.id, id);
@@ -1781,14 +2051,16 @@ apiRouter.post("/import/stock", authMiddleware, (req, res) => {
 
       activateForClinic(clinicId, drug.id, user.id);
       runSql(
-        `INSERT INTO stock_batches (clinic_id, drug_id, batch_number, packs, unit_price_kzt, expiry_date)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO stock_batches (clinic_id, drug_id, batch_number, packs, unit_price_kzt, expiry_date, trade_name, manufacturer)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         clinicId,
         drug.id,
         String(row.batch_number || `IMP-${Date.now().toString().slice(-4)}`),
         Math.max(1, Number(row.packs || 1)),
         Math.max(100, Number(row.unit_price_kzt || 5000)),
-        String(row.expiry_date || new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10))
+        String(row.expiry_date || new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10)),
+        String(row.trade_name || "").trim(),
+        String(row.manufacturer || "").trim()
       );
       imported++;
     }
@@ -1844,5 +2116,13 @@ apiRouter.get("/doctor/workspace", authMiddleware, (req, res) => {
   );
 
   const activeIds = activeDrugIdsForScope(user);
-  res.json({ availability: availability.filter((a) => activeIds.has(a.drug_id)), myQuotas, myEvents, activeCatalogCount: activeIds.size });
+  const pills = tradePillsForClinics([clinicId]);
+  res.json({
+    availability: availability
+      .filter((a) => activeIds.has(a.drug_id))
+      .map((a) => ({ ...a, trade_breakdown: pills.get(a.clinic_id + ":" + a.drug_id) ?? [] })),
+    myQuotas,
+    myEvents,
+    activeCatalogCount: activeIds.size
+  });
 });

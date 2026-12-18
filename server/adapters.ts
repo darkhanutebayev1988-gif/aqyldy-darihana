@@ -20,6 +20,8 @@ export interface SanitizedStockRow {
   packs: number;
   unit_price_kzt: number;
   expiry_date: string;
+  trade_name?: string;
+  manufacturer?: string;
 }
 
 export interface DataSourceStatus {

@@ -72,6 +72,7 @@ export interface DrugReservationSummary {
   suggested_supp_packs: number;
   suggested_supp_cost_kzt: number;
   availability_status?: "in_stock" | "low" | "out";
+  trade_breakdown?: Array<{ trade_name: string; manufacturer: string; packs: number }>;
 }
 
 export interface StockBatch {

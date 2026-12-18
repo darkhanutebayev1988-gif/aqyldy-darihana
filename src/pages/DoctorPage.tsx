@@ -166,6 +166,15 @@ export const DoctorPage: React.FC<{ lang: Lang; user: User; onNavigate?: (tab: s
                   </div>
                 </div>
               </div>
+              {(a.trade_breakdown ?? []).length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {(a.trade_breakdown ?? []).map((tb, i) => (
+                    <span key={i} className="text-[11px] px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100" title={tb.manufacturer || undefined}>
+                      {tb.trade_name}: {tb.packs}
+                    </span>
+                  ))}
+                </div>
+              )}
               {a.consumed_unplanned > 0 && a.reserve_deficit > 0 && (
                 <div className="mt-2 text-[11px] text-rose-700 font-medium bg-rose-100/70 rounded px-2 py-1">
                   {lang === "kk"

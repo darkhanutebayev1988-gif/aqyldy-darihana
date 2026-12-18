@@ -265,6 +265,8 @@ export function migrateCatalogSchema(): void {
   ensureColumn("drugs", "nosology", "TEXT NOT NULL DEFAULT ''");
   ensureColumn("drugs", "is_custom", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn("drugs", "trade_names", "TEXT DEFAULT ''");
+  ensureColumn("stock_batches", "trade_name", "TEXT DEFAULT ''");
+  ensureColumn("stock_batches", "manufacturer", "TEXT DEFAULT ''");
   db.exec(`
     CREATE TABLE IF NOT EXISTS org_active_catalog (
       clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
