@@ -143,7 +143,7 @@ export const ImportPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user })
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Aqyldy_Local_Vault_AES256_${new Date().toISOString().slice(0, 10)}.aqvault.json`;
+    a.download = `SyncMed_Pharm_Local_Vault_AES256_${new Date().toISOString().slice(0, 10)}.aqvault.json`;
     a.click();
     URL.revokeObjectURL(url);
     setStatusMsg(lang === "kk" ? "Шифрланған AES-GCM резервтік көшірме (USB үшін) жүктелді!" : "Зашифрованная копия AES-GCM (для USB) скачана!");

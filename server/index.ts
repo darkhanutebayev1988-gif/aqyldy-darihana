@@ -16,7 +16,7 @@ app.use(cors());
 app.use(express.json({ limit: "10mb" }));
 
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", app: "aqyldy-darihana", timestamp: new Date().toISOString() });
+  res.json({ status: "ok", app: "syncmed-pharm", timestamp: new Date().toISOString() });
 });
 
 app.use("/api", apiRouter);
@@ -31,5 +31,5 @@ if (fs.existsSync(clientDir)) {
 }
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Ақылды дәріхана server running on http://0.0.0.0:${PORT}`);
+  console.log(`SyncMed Pharm server running on http://0.0.0.0:${PORT}`);
 });

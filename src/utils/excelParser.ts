@@ -239,5 +239,5 @@ export function exportSupplementalRequestExcel(
   const ws = XLSX.utils.json_to_sheet(data);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Доп_өтінім_2026");
-  XLSX.writeFile(wb, "Aqyldy_Darihana_Dop_Otinim_2026.xlsx");
+  XLSX.writeFile(wb, "SyncMed_Pharm_Dop_Otinim_2026.xlsx");
 }

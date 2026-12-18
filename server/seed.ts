@@ -520,7 +520,7 @@ export function seedIfEmpty(): void {
     );
 
     db.exec("COMMIT");
-    console.log("Seeded Ақылды дәріхана database with realistic Kazakhstani DLO data.");
+    console.log("Seeded SyncMed Pharm database with realistic Kazakhstani DLO data.");
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;

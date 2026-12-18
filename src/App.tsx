@@ -128,7 +128,7 @@ export const App: React.FC = () => {
   if (loading || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
-        {lang === "kk" ? "«Ақылды дәріхана» жүктелуде..." : "Загрузка «Ақылды дәріхана»..."}
+        {lang === "kk" ? "SyncMed Pharm жүктелуде..." : "Загрузка SyncMed Pharm..."}
       </div>
     );
   }
@@ -146,7 +146,7 @@ export const App: React.FC = () => {
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
           <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold shrink-0">
-            АД
+            SP
           </div>
           <div className="min-w-0">
             <div className="font-bold text-slate-900 text-sm sm:text-base truncate leading-tight">

@@ -54,7 +54,7 @@ export const CANCEL_REASON_LABELS: Record<CancelReason, { kk: string; ru: string
 };
 
 export const T = {
-  appName: { kk: "Ақылды дәріхана", ru: "Ақылды дәріхана" },
+  appName: { kk: "SyncMed Pharm", ru: "SyncMed Pharm" },
   appSubtitle: { kk: "Орталықтандырылған ДЛО жүйесі", ru: "Централизованная система ДЛО" },
   demoRole: { kk: "Рөлді ауыстыру (Демо)", ru: "Сменить роль (Демо)" },
   nav: {
