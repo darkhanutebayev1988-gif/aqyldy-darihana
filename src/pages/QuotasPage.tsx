@@ -4,6 +4,7 @@ import { apiFetch } from "../api";
 import { formatKzt } from "../i18n";
 import { exportSupplementalRequestExcel } from "../utils/excelParser";
 import type { DrugReservationSummary, Lang, RegimenEvent, User } from "../types";
+import { EmptyRow } from "../components/EmptyState";
 
 interface QuotaRecord {
   id: number;
@@ -285,6 +286,7 @@ export const QuotasPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user })
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {data.summary.filter((r) => r.category === "drug").length === 0 && <EmptyRow lang={lang} colSpan={7} />}
               {data.summary.filter((r) => r.category === "drug").map((r) => (
                 <tr key={`${r.clinic_id}-${r.drug_id}`} className={r.reserve_deficit > 0 ? "bg-rose-50/40" : ""}>
                   <td className="px-4 py-3">
@@ -356,6 +358,9 @@ export const QuotasPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user })
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {data.quotas.length === 0 && (
+                <EmptyRow lang={lang} colSpan={6} text={{ kk: "Деректер жоқ — өтінімдер әлі енгізілмеген", ru: "Нет данных — заявки пока не внесены" }} />
+              )}
               {data.quotas.slice(0, 25).map((q) => (
                 <tr key={q.id}>
                   <td className="px-4 py-2.5 font-mono font-bold text-indigo-700">{q.patient_code}</td>

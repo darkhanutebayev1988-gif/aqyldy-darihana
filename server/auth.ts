@@ -199,3 +199,57 @@ export function canManageUser(actor: AuthUser, target: AuthUser): boolean {
   if (actor.role === "clinic_admin" || actor.role === "clinic_leadership") return target.clinic_id === actor.clinic_id;
   return false;
 }
+
+// ---------------- BRUTE-FORCE LOGIN RATE LIMITING ----------------
+// Per (login, IP): after 5 failed attempts within 15 minutes, block for 15 minutes.
+
+export const LOGIN_MAX_FAILURES = 5;
+export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+export const LOGIN_LOCK_MS = 15 * 60 * 1000;
+
+function attemptKey(login: string, ip: string): string {
+  return crypto.createHash("sha256").update(`${login.trim().toLowerCase()}|${ip}`).digest("hex");
+}
+
+export function clientIp(req: Request): string {
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+/** Returns remaining lock seconds if blocked, otherwise 0. */
+export function loginLockRemainingSec(login: string, ip: string): number {
+  const row = queryOne<{ failures: number; first_failed_at: number; locked_until: number | null }>(
+    "SELECT failures, first_failed_at, locked_until FROM login_attempts WHERE key = ?",
+    attemptKey(login, ip)
+  );
+  if (!row) return 0;
+  const now = Date.now();
+  if (row.locked_until && row.locked_until > now) return Math.ceil((row.locked_until - now) / 1000);
+  return 0;
+}
+
+/** Records a failed attempt. Returns true if this failure triggered a lock. */
+export function recordLoginFailure(login: string, ip: string): boolean {
+  const key = attemptKey(login, ip);
+  const now = Date.now();
+  const row = queryOne<{ failures: number; first_failed_at: number; locked_until: number | null }>(
+    "SELECT failures, first_failed_at, locked_until FROM login_attempts WHERE key = ?",
+    key
+  );
+  if (!row || now - row.first_failed_at > LOGIN_WINDOW_MS || (row.locked_until !== null && row.locked_until <= now)) {
+    runSql(
+      `INSERT INTO login_attempts (key, failures, first_failed_at, locked_until) VALUES (?, 1, ?, NULL)
+       ON CONFLICT(key) DO UPDATE SET failures = 1, first_failed_at = excluded.first_failed_at, locked_until = NULL`,
+      key,
+      now
+    );
+    return false;
+  }
+  const failures = row.failures + 1;
+  const lockedUntil = failures >= LOGIN_MAX_FAILURES ? now + LOGIN_LOCK_MS : null;
+  runSql("UPDATE login_attempts SET failures = ?, locked_until = ? WHERE key = ?", failures, lockedUntil, key);
+  return lockedUntil !== null;
+}
+
+export function clearLoginFailures(login: string, ip: string): void {
+  runSql("DELETE FROM login_attempts WHERE key = ?", attemptKey(login, ip));
+}

@@ -3,6 +3,7 @@ import { ArrowRightLeft, CheckCircle2, Sparkles, XCircle, Send } from "lucide-re
 import { apiFetch } from "../api";
 import { formatKzt } from "../i18n";
 import type { Lang, RedistributionRequest, RedistributionSuggestion, User } from "../types";
+import { EmptyRow } from "../components/EmptyState";
 
 interface RedistResponse {
   requests: RedistributionRequest[];
@@ -150,6 +151,9 @@ export const RedistributionsPage: React.FC<{ lang: Lang; user: User }> = ({ lang
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {data.requests.length === 0 && (
+                <EmptyRow lang={lang} colSpan={5} text={{ kk: "Деректер жоқ — қайта бөлу сұраныстары әлі жоқ", ru: "Нет данных — запросов на перераспределение пока нет" }} />
+              )}
               {data.requests.map((r) => (
                 <tr key={r.id}>
                   <td className="px-4 py-3">

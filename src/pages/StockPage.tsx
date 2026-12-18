@@ -3,6 +3,7 @@ import { Snowflake, Package, AlertTriangle, CheckCircle2, Clock } from "lucide-r
 import { apiFetch } from "../api";
 import { formatKzt } from "../i18n";
 import type { Lang, StockBatch, User } from "../types";
+import { EmptyRow } from "../components/EmptyState";
 
 interface StockResponse {
   batches: StockBatch[];
@@ -125,6 +126,17 @@ export const StockPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user }) 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
+                {filtered.length === 0 && (
+                  <EmptyRow
+                    lang={lang}
+                    colSpan={6}
+                    text={
+                      search || category !== "all"
+                        ? { kk: "Бұл сүзгі бойынша қалдық жоқ", ru: "По этому фильтру остатков нет" }
+                        : { kk: "Қалдық жоқ — «Остатки» Excel файлын жүктеңіз", ru: "Остатков нет — загрузите Excel-файл «Остатки»" }
+                    }
+                  />
+                )}
                 {filtered.map((b) => (
                   <tr key={b.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">

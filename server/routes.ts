@@ -8,7 +8,11 @@ import {
   getAccessibleClinicIds,
   getCreatableRoles,
   hashPassword,
+  clientIp,
+  clearLoginFailures,
   loadUserById,
+  loginLockRemainingSec,
+  recordLoginFailure,
   revokeAllSessions,
   revokeSession,
   validatePassword,
@@ -280,14 +284,28 @@ apiRouter.post("/auth/login", (req, res) => {
     res.status(400).json({ error: "Логин мен құпиясөз қажет / Нужны логин и пароль" });
     return;
   }
+  const loginName = String(username).trim();
+  const ip = clientIp(req);
+  const lockedSec = loginLockRemainingSec(loginName, ip);
+  if (lockedSec > 0) {
+    const mins = Math.max(1, Math.ceil(lockedSec / 60));
+    res.setHeader("Retry-After", String(lockedSec));
+    res.status(429).json({
+      error: `Тым көп сәтсіз әрекет. Кіру ${mins} минутқа бұғатталды. Кейінірек қайталап көріңіз. / Слишком много неудачных попыток. Вход заблокирован на ${mins} мин. Повторите позже.`,
+      retryAfterSec: lockedSec
+    });
+    return;
+  }
   const row = queryOne<{ id: number; password_hash: string; is_active: number }>(
     "SELECT id, password_hash, is_active FROM users WHERE LOWER(username) = LOWER(?)",
-    String(username).trim()
+    loginName
   );
   if (!row || !verifyPassword(String(password), row.password_hash)) {
+    const locked = recordLoginFailure(loginName, ip);
     res.status(401).json({ error: "Логин немесе құпиясөз қате / Неверный логин или пароль" });
     return;
   }
+  clearLoginFailures(loginName, ip);
   if (!row.is_active) {
     res.status(403).json({ error: "Бұл аккаунт бұғатталған / Аккаунт заблокирован" });
     return;
@@ -354,6 +372,98 @@ apiRouter.get("/auth/me", authMiddleware, (req, res) => {
     oblasts,
     cities
   });
+});
+
+
+// ---------------- ORGANIZATIONS (oblasts / cities / clinics) ----------------
+
+apiRouter.get("/orgs", authMiddleware, (req, res) => {
+  const user = req.user!;
+  const oblasts = queryAll("SELECT * FROM oblasts ORDER BY name_kk");
+  const cities = queryAll("SELECT * FROM cities ORDER BY name_kk");
+  const clinics = queryAll("SELECT * FROM clinics ORDER BY is_pilot DESC, name_kk");
+  res.json({
+    oblasts,
+    cities,
+    clinics,
+    canManage: ["republic_admin", "oblast_admin", "city_admin"].includes(user.role)
+  });
+});
+
+apiRouter.post("/orgs/oblasts", authMiddleware, (req, res) => {
+  if (req.user!.role !== "republic_admin") {
+    res.status(403).json({ error: "Облысты тек Республикалық админ қоса алады / Область может добавить только республиканский админ" });
+    return;
+  }
+  const name_kk = String(req.body?.name_kk ?? "").trim();
+  const name_ru = String(req.body?.name_ru ?? name_kk).trim();
+  if (!name_kk) {
+    res.status(400).json({ error: "Атауы міндетті / Название обязательно" });
+    return;
+  }
+  const code = String(req.body?.code ?? "").trim().toUpperCase() || `OBL${Date.now().toString(36).toUpperCase()}`;
+  try {
+    const ins = runSql("INSERT INTO oblasts (code, name_kk, name_ru) VALUES (?, ?, ?)", code, name_kk, name_ru);
+    res.status(201).json({ id: Number(ins.lastInsertRowid) });
+  } catch {
+    res.status(409).json({ error: "Мұндай код бұрыннан бар / Такой код уже существует" });
+  }
+});
+
+apiRouter.post("/orgs/cities", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!["republic_admin", "oblast_admin"].includes(user.role)) {
+    res.status(403).json({ error: "Қала/ауданды қосуға құқығыңыз жоқ / Нет прав добавлять город/район" });
+    return;
+  }
+  const oblastId = user.role === "oblast_admin" ? user.oblast_id : Number(req.body?.oblast_id);
+  const name_kk = String(req.body?.name_kk ?? "").trim();
+  const name_ru = String(req.body?.name_ru ?? name_kk).trim();
+  if (!oblastId || !name_kk) {
+    res.status(400).json({ error: "Облыс пен атауы міндетті / Нужны область и название" });
+    return;
+  }
+  const ins = runSql("INSERT INTO cities (oblast_id, name_kk, name_ru) VALUES (?, ?, ?)", oblastId, name_kk, name_ru);
+  res.status(201).json({ id: Number(ins.lastInsertRowid) });
+});
+
+apiRouter.post("/orgs/clinics", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!["republic_admin", "oblast_admin", "city_admin"].includes(user.role)) {
+    res.status(403).json({ error: "Емхананы қосуға құқығыңыз жоқ / Нет прав добавлять поликлинику" });
+    return;
+  }
+  const cityId = user.role === "city_admin" ? user.city_id : Number(req.body?.city_id);
+  const name_kk = String(req.body?.name_kk ?? "").trim();
+  const name_ru = String(req.body?.name_ru ?? name_kk).trim();
+  if (!cityId || !name_kk) {
+    res.status(400).json({ error: "Қала/аудан мен атауы міндетті / Нужны город/район и название" });
+    return;
+  }
+  const city = queryOne<{ id: number; oblast_id: number }>("SELECT id, oblast_id FROM cities WHERE id = ?", cityId);
+  if (!city) {
+    res.status(400).json({ error: "Қала/аудан табылмады / Город/район не найден" });
+    return;
+  }
+  if (user.role === "oblast_admin" && city.oblast_id !== user.oblast_id) {
+    res.status(403).json({ error: "Бұл қала/аудан сіздің облысыңызда емес / Этот город/район не в вашей области" });
+    return;
+  }
+  let code = String(req.body?.code ?? "").trim().toUpperCase();
+  if (!code) code = `ORG${Date.now().toString(36).toUpperCase()}`;
+  try {
+    const ins = runSql(
+      "INSERT INTO clinics (city_id, oblast_id, code, name_kk, name_ru, is_pilot) VALUES (?, ?, ?, ?, ?, 0)",
+      city.id,
+      city.oblast_id,
+      code,
+      name_kk,
+      name_ru
+    );
+    res.status(201).json({ id: Number(ins.lastInsertRowid), code });
+  } catch {
+    res.status(409).json({ error: "Мұндай код бұрыннан бар / Такой код уже существует" });
+  }
 });
 
 // ---------------- USER MANAGEMENT (HIERARCHICAL 7-ROLE RBAC) ----------------

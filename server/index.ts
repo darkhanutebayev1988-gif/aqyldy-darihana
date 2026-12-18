@@ -3,14 +3,17 @@ import cors from "cors";
 import path from "node:path";
 import fs from "node:fs";
 import { initSchema } from "./db";
-import { seedIfEmpty } from "./seed";
+import { cleanupLegacyDemoDataOnce, seedIfEmpty } from "./seed";
 import { apiRouter, migrateLegacyCredentials } from "./routes";
 
 initSchema();
 seedIfEmpty();
+cleanupLegacyDemoDataOnce();
 migrateLegacyCredentials();
 
 const app = express();
+// Render runs behind a proxy: use the real client IP for login rate limiting
+app.set("trust proxy", 1);
 const PORT = Number(process.env.PORT || 3000);
 
 app.use(cors());

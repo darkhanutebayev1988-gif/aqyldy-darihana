@@ -3,6 +3,7 @@ import { Stethoscope, AlertTriangle, CheckCircle2, XCircle, Sparkles } from "luc
 import { apiFetch } from "../api";
 import { CANCEL_REASON_LABELS } from "../i18n";
 import type { CancelReason, DrugReservationSummary, Lang, RegimenEvent, User } from "../types";
+import { EmptyBlock } from "../components/EmptyState";
 
 interface DoctorQuota {
   id: number;
@@ -109,6 +110,11 @@ export const DoctorPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user })
           </h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-4">
+          {data.availability.filter((a) => a.category === "drug").length === 0 && (
+            <div className="sm:col-span-2 lg:col-span-3">
+              <EmptyBlock lang={lang} />
+            </div>
+          )}
           {data.availability.filter((a) => a.category === "drug").map((a) => (
             <div
               key={a.drug_id}

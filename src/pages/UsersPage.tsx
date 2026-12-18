@@ -4,6 +4,7 @@ import { apiFetch } from "../api";
 import { ROLE_LABELS } from "../i18n";
 import type { Clinic, Lang, User, UserRole } from "../types";
 import type { OrgOption } from "../App";
+import { OrganizationsPanel } from "../components/OrganizationsPanel";
 
 export const UsersPage: React.FC<{
   lang: Lang;
@@ -244,6 +245,8 @@ export const UsersPage: React.FC<{
             : "Для вашей роли доступен только просмотр: создание логинов доступно администраторам."}
         </div>
       )}
+
+      <OrganizationsPanel lang={lang} user={user} />
 
       {/* Users Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">

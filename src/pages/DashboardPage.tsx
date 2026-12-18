@@ -14,6 +14,7 @@ import {
 import { apiFetch } from "../api";
 import { formatKzt } from "../i18n";
 import type { Lang, User, RegimenEvent } from "../types";
+import { EmptyBlock, EmptyRow, EMPTY_DATA } from "../components/EmptyState";
 
 interface DashboardData {
   kpis: {
@@ -274,6 +275,11 @@ export const DashboardPage: React.FC<{
               </span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end h-36 pt-4">
+              {clinicalDynamics.newPatientsTrend.length === 0 && (
+                <div className="col-span-2 sm:col-span-4">
+                  <EmptyBlock lang={lang} />
+                </div>
+              )}
               {clinicalDynamics.newPatientsTrend.map((m) => {
                 const h = Math.max(18, Math.round((m.new_patients / maxTrend) * 100));
                 return (
@@ -367,6 +373,9 @@ export const DashboardPage: React.FC<{
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
+                {clinicalDynamics.frequentlyCanceledDrugs.length === 0 && (
+                  <EmptyRow lang={lang} colSpan={8} text={{ kk: "Деректер жоқ — тоқтатулар мен өзгерістер тіркелген жоқ", ru: "Нет данных — отмены и изменения пока не зафиксированы" }} />
+                )}
                 {clinicalDynamics.frequentlyCanceledDrugs.map((d) => (
                   <tr key={d.drug_id} className={d.needs_investigation ? "bg-rose-50/40" : ""}>
                     <td className="px-4 py-3">
