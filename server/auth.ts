@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Request, Response, NextFunction } from "express";
-import { queryOne, queryAll } from "./db";
+import { queryOne, queryAll, runSql } from "./db";
 
 export type UserRole =
   | "republic_admin"
@@ -31,33 +31,73 @@ declare global {
   namespace Express {
     interface Request {
       user?: AuthUser;
+      sessionTokenHash?: string;
     }
   }
 }
 
-const TOKEN_SECRET = process.env.AUTH_SECRET || "aqyldy-darihana-dlo-pilot-2026";
+export const SESSION_TTL_HOURS = 12;
+export const MIN_PASSWORD_LENGTH = 8;
 
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const KEY_LEN = 64;
+
+/** Format: scrypt$N$r$p$<salt hex>$<hash hex>. Empty string = no password set (cannot log in). */
 export function hashPassword(password: string): string {
-  return crypto.createHash("sha256").update(password + ":aqyldy2026").digest("hex");
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, KEY_LEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString("hex")}$${hash.toString("hex")}`;
 }
 
-export function signToken(userId: number): string {
-  const payload = Buffer.from(JSON.stringify({ uid: userId, iat: Date.now() })).toString("base64url");
-  const sig = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("base64url");
-  return `${payload}.${sig}`;
-}
-
-export function verifyToken(token: string): number | null {
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [payload, sig] = parts;
-  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("base64url");
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+export function verifyPassword(password: string, stored: string | null | undefined): boolean {
+  if (!stored) return false;
+  const parts = stored.split("$");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+  const [, n, r, p, saltHex, hashHex] = parts;
   try {
-    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return typeof parsed.uid === "number" ? parsed.uid : null;
+    const expected = Buffer.from(hashHex, "hex");
+    const actual = crypto.scryptSync(password, Buffer.from(saltHex, "hex"), expected.length, {
+      N: Number(n),
+      r: Number(r),
+      p: Number(p)
+    });
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   } catch {
-    return null;
+    return false;
+  }
+}
+
+export function validatePassword(password: unknown): string | null {
+  if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+    return `Құпиясөз кемінде ${MIN_PASSWORD_LENGTH} таңбадан тұруы керек / Пароль должен содержать минимум ${MIN_PASSWORD_LENGTH} символов`;
+  }
+  if (password.length > 200) return "Құпиясөз тым ұзын / Пароль слишком длинный";
+  return null;
+}
+
+function hashToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+export function createSession(userId: number): string {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const expires = new Date(Date.now() + SESSION_TTL_HOURS * 3600 * 1000).toISOString();
+  runSql("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)", hashToken(token), userId, expires);
+  runSql("DELETE FROM sessions WHERE expires_at < ?", new Date().toISOString());
+  return token;
+}
+
+export function revokeSession(token: string): void {
+  runSql("DELETE FROM sessions WHERE token_hash = ?", hashToken(token));
+}
+
+export function revokeAllSessions(userId: number, exceptTokenHash?: string): void {
+  if (exceptTokenHash) {
+    runSql("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", userId, exceptTokenHash);
+  } else {
+    runSql("DELETE FROM sessions WHERE user_id = ?", userId);
   }
 }
 
@@ -76,34 +116,43 @@ export function loadUserById(userId: number): AuthUser | undefined {
   );
 }
 
-export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
+export function extractToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
-  const demoUserIdHeader = req.headers["x-demo-user-id"];
+  if (authHeader && authHeader.startsWith("Bearer ")) return authHeader.slice(7).trim() || null;
+  return null;
+}
 
-  let userId: number | null = null;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    userId = verifyToken(authHeader.slice(7));
-  } else if (demoUserIdHeader && !Number.isNaN(Number(demoUserIdHeader))) {
-    userId = Number(demoUserIdHeader);
-  }
-
-  if (!userId) {
+export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const token = extractToken(req);
+  if (!token) {
     res.status(401).json({ error: "Авторизация қажет / Unauthorized" });
     return;
   }
+  const tokenHash = hashToken(token);
+  const session = queryOne<{ user_id: number; expires_at: string }>(
+    "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?",
+    tokenHash
+  );
+  if (!session || new Date(session.expires_at).getTime() < Date.now()) {
+    if (session) runSql("DELETE FROM sessions WHERE token_hash = ?", tokenHash);
+    res.status(401).json({ error: "Сессия аяқталды, қайта кіріңіз / Сессия истекла, войдите снова" });
+    return;
+  }
 
-  const user = loadUserById(userId);
+  const user = loadUserById(session.user_id);
   if (!user) {
     res.status(401).json({ error: "Пайдаланушы табылмады / User not found" });
     return;
   }
 
   if (!user.is_active) {
+    runSql("DELETE FROM sessions WHERE user_id = ?", user.id);
     res.status(403).json({ error: "Аккаунт бұғатталған / Account is blocked" });
     return;
   }
 
   req.user = user;
+  req.sessionTokenHash = tokenHash;
   next();
 }
 
@@ -131,6 +180,7 @@ export function getCreatableRoles(role: UserRole): UserRole[] {
       return ["city_admin", "clinic_leadership", "clinic_admin"];
     case "city_admin":
       return ["clinic_leadership", "clinic_admin"];
+    case "clinic_leadership":
     case "clinic_admin":
       return ["pharmacist", "doctor"];
     default:
@@ -146,6 +196,6 @@ export function canManageUser(actor: AuthUser, target: AuthUser): boolean {
   if (actor.role === "republic_admin") return true;
   if (actor.role === "oblast_admin") return target.oblast_id === actor.oblast_id;
   if (actor.role === "city_admin") return target.city_id === actor.city_id;
-  if (actor.role === "clinic_admin") return target.clinic_id === actor.clinic_id;
+  if (actor.role === "clinic_admin" || actor.role === "clinic_leadership") return target.clinic_id === actor.clinic_id;
   return false;
 }

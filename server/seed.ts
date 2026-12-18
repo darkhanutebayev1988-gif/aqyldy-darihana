@@ -1,5 +1,4 @@
 import { db, queryOne, runSql } from "./db";
-import { hashPassword } from "./auth";
 
 function addDays(days: number): string {
   const d = new Date();
@@ -69,7 +68,6 @@ export function seedIfEmpty(): void {
     const akt1 = clinicInsert(aktobeCityId, aktobeId, "AKT1", "Ақтөбе қалалық №3 емхана", "Городская поликлиника №3 г. Актобе", 0);
 
     // 4. Users (All 7 roles + additional staff)
-    const demoPass = hashPassword("demo1234");
     const addUser = (
       username: string,
       fullName: string,
@@ -85,7 +83,7 @@ export function seedIfEmpty(): void {
           `INSERT INTO users (username, password_hash, full_name, role, oblast_id, city_id, clinic_id, specialty, is_active, created_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
           username,
-          demoPass,
+          "",
           fullName,
           role,
           oblastId,

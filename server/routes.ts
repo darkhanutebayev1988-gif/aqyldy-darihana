@@ -3,11 +3,16 @@ import { db, queryAll, queryOne, runSql } from "./db";
 import {
   authMiddleware,
   canManageUser,
+  createSession,
+  extractToken,
   getAccessibleClinicIds,
   getCreatableRoles,
   hashPassword,
   loadUserById,
-  signToken,
+  revokeAllSessions,
+  revokeSession,
+  validatePassword,
+  verifyPassword,
   type AuthUser,
   type UserRole
 } from "./auth";
@@ -183,63 +188,104 @@ function computeDrugReservationSummary(clinicIds: number[]) {
   return results.sort((a, b) => b.reserve_deficit - a.reserve_deficit || b.consumed_unplanned - a.consumed_unplanned);
 }
 
-// ---------------- AUTH & DEMO SWITCHER ----------------
+// ---------------- AUTH: FIRST-RUN SETUP, LOGIN, SESSIONS ----------------
 
-apiRouter.get("/auth/demo-users", (_req, res) => {
-  const rolesOrder = [
-    "republic_admin",
-    "oblast_admin",
-    "city_admin",
-    "clinic_leadership",
-    "clinic_admin",
-    "pharmacist",
-    "doctor"
-  ];
-  const users = queryAll<AuthUser>(
-    `SELECT u.id, u.username, u.full_name, u.role, u.oblast_id, u.city_id, u.clinic_id,
-            u.specialty, u.is_active,
-            o.name_kk AS oblast_name_kk, c.name_kk AS city_name_kk,
-            cl.name_kk AS clinic_name_kk, cl.code AS clinic_code
-     FROM users u
-     LEFT JOIN oblasts o ON o.id = u.oblast_id
-     LEFT JOIN cities c ON c.id = u.city_id
-     LEFT JOIN clinics cl ON cl.id = u.clinic_id
-     WHERE u.is_active = 1
-     ORDER BY u.id ASC`
+function superadminConfigured(): boolean {
+  const row = queryOne<{ cnt: number }>(
+    "SELECT COUNT(*) AS cnt FROM users WHERE role = 'republic_admin' AND password_hash LIKE 'scrypt$%'"
   );
-  const picked = rolesOrder
-    .map((role) => users.find((u) => u.role === role))
-    .filter((u): u is AuthUser => Boolean(u));
-  res.json({ users: picked });
+  return (row?.cnt ?? 0) > 0;
+}
+
+// One-time migration: legacy/demo accounts (non-scrypt hashes) lose their password and all sessions.
+export function migrateLegacyCredentials(): void {
+  runSql("UPDATE users SET password_hash = '' WHERE password_hash != '' AND password_hash NOT LIKE 'scrypt$%'");
+}
+
+apiRouter.get("/auth/setup-status", (_req, res) => {
+  res.json({ needsSetup: !superadminConfigured() });
 });
 
-apiRouter.post("/auth/demo-switch", (req, res) => {
-  const userId = Number(req.body?.userId);
-  if (!userId) {
-    res.status(400).json({ error: "userId required" });
+apiRouter.post("/auth/setup-superadmin", (req, res) => {
+  if (superadminConfigured()) {
+    res.status(403).json({ error: "Алғашқы баптау аяқталған / Первоначальная настройка уже завершена" });
     return;
   }
-  const user = loadUserById(userId);
-  if (!user || !user.is_active) {
-    res.status(404).json({ error: "Пайдаланушы табылмады немесе бұғатталған" });
+  const { full_name, username, password, confirm_password } = req.body ?? {};
+  const uname = String(username ?? "").trim();
+  const fname = String(full_name ?? "").trim();
+  if (!fname || !uname) {
+    res.status(400).json({ error: "Аты-жөні мен логин міндетті / ФИО и логин обязательны" });
     return;
   }
-  const token = signToken(user.id);
-  res.json({ token, user });
+  if (!/^[A-Za-z0-9._-]{3,50}$/.test(uname)) {
+    res.status(400).json({ error: "Логин: 3–50 таңба, латын әріптері, сандар, . _ - / Логин: 3–50 символов (латиница, цифры, . _ -)" });
+    return;
+  }
+  const pwErr = validatePassword(password);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
+    return;
+  }
+  if (confirm_password !== undefined && confirm_password !== password) {
+    res.status(400).json({ error: "Құпиясөздер сәйкес келмейді / Пароли не совпадают" });
+    return;
+  }
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (superadminConfigured()) {
+      db.exec("ROLLBACK");
+      res.status(403).json({ error: "Алғашқы баптау аяқталған / Первоначальная настройка уже завершена" });
+      return;
+    }
+    const clash = queryOne<{ id: number; role: string }>("SELECT id, role FROM users WHERE LOWER(username) = LOWER(?)", uname);
+    if (clash && clash.role !== "republic_admin") {
+      db.exec("ROLLBACK");
+      res.status(409).json({ error: "Мұндай логин бұрыннан бар / Такой логин уже существует" });
+      return;
+    }
+    let userId: number;
+    if (clash) {
+      runSql("UPDATE users SET username = ?, full_name = ?, password_hash = ?, is_active = 1 WHERE id = ?", uname, fname, hashPassword(password), clash.id);
+      userId = clash.id;
+    } else {
+      const existingSuper = queryOne<{ id: number }>("SELECT id FROM users WHERE role = 'republic_admin' ORDER BY id LIMIT 1");
+      if (existingSuper) {
+        runSql("UPDATE users SET username = ?, full_name = ?, password_hash = ?, is_active = 1 WHERE id = ?", uname, fname, hashPassword(password), existingSuper.id);
+        userId = existingSuper.id;
+      } else {
+        userId = Number(
+          runSql(
+            "INSERT INTO users (username, password_hash, full_name, role, is_active) VALUES (?, ?, ?, 'republic_admin', 1)",
+            uname,
+            hashPassword(password),
+            fname
+          ).lastInsertRowid
+        );
+      }
+    }
+    db.exec("COMMIT");
+    const user = loadUserById(userId)!;
+    res.status(201).json({ token: createSession(user.id), user });
+  } catch (err) {
+    db.exec("ROLLBACK");
+    res.status(500).json({ error: "Баптау кезінде қате / Ошибка настройки" });
+  }
 });
 
 apiRouter.post("/auth/login", (req, res) => {
   const { username, password } = req.body ?? {};
   if (!username || !password) {
-    res.status(400).json({ error: "Логин мен құпиясөз қажет" });
+    res.status(400).json({ error: "Логин мен құпиясөз қажет / Нужны логин и пароль" });
     return;
   }
   const row = queryOne<{ id: number; password_hash: string; is_active: number }>(
-    "SELECT id, password_hash, is_active FROM users WHERE username = ?",
+    "SELECT id, password_hash, is_active FROM users WHERE LOWER(username) = LOWER(?)",
     String(username).trim()
   );
-  if (!row || row.password_hash !== hashPassword(String(password))) {
-    res.status(401).json({ error: "Логин немесе құпиясөз қате" });
+  if (!row || !verifyPassword(String(password), row.password_hash)) {
+    res.status(401).json({ error: "Логин немесе құпиясөз қате / Неверный логин или пароль" });
     return;
   }
   if (!row.is_active) {
@@ -247,7 +293,36 @@ apiRouter.post("/auth/login", (req, res) => {
     return;
   }
   const user = loadUserById(row.id)!;
-  res.json({ token: signToken(user.id), user });
+  res.json({ token: createSession(user.id), user });
+});
+
+apiRouter.post("/auth/logout", authMiddleware, (req, res) => {
+  const token = extractToken(req);
+  if (token) revokeSession(token);
+  res.json({ ok: true });
+});
+
+apiRouter.post("/auth/change-password", authMiddleware, (req, res) => {
+  const user = req.user!;
+  const { current_password, new_password, confirm_password } = req.body ?? {};
+  const row = queryOne<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", user.id);
+  if (!row || !verifyPassword(String(current_password ?? ""), row.password_hash)) {
+    res.status(400).json({ error: "Ағымдағы құпиясөз қате / Текущий пароль неверный" });
+    return;
+  }
+  const pwErr = validatePassword(new_password);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
+    return;
+  }
+  if (confirm_password !== undefined && confirm_password !== new_password) {
+    res.status(400).json({ error: "Құпиясөздер сәйкес келмейді / Пароли не совпадают" });
+    return;
+  }
+  runSql("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(new_password), user.id);
+  // Keep current session, revoke other sessions of this user
+  revokeAllSessions(user.id, req.sessionTokenHash);
+  res.json({ ok: true });
 });
 
 apiRouter.get("/auth/me", authMiddleware, (req, res) => {
@@ -258,8 +333,20 @@ apiRouter.get("/auth/me", authMiddleware, (req, res) => {
     `SELECT id, city_id, oblast_id, code, name_kk, name_ru, is_pilot FROM clinics WHERE id IN (${ph}) ORDER BY is_pilot DESC, id ASC`,
     ...clinicIds
   );
-  const oblasts = queryAll("SELECT * FROM oblasts ORDER BY id");
-  const cities = queryAll("SELECT * FROM cities ORDER BY id");
+  const oblasts =
+    user.role === "republic_admin"
+      ? queryAll("SELECT * FROM oblasts ORDER BY id")
+      : user.oblast_id
+        ? queryAll("SELECT * FROM oblasts WHERE id = ?", user.oblast_id)
+        : [];
+  const cities =
+    user.role === "republic_admin"
+      ? queryAll("SELECT * FROM cities ORDER BY id")
+      : user.role === "oblast_admin" && user.oblast_id
+        ? queryAll("SELECT * FROM cities WHERE oblast_id = ? ORDER BY id", user.oblast_id)
+        : user.city_id
+          ? queryAll("SELECT * FROM cities WHERE id = ?", user.city_id)
+          : [];
   res.json({
     user,
     creatableRoles: getCreatableRoles(user.role),
@@ -275,6 +362,7 @@ apiRouter.get("/users", authMiddleware, (req, res) => {
   const actor = req.user!;
   let sql = `SELECT u.id, u.username, u.full_name, u.role, u.oblast_id, u.city_id, u.clinic_id,
                     u.specialty, u.is_active, u.created_at,
+                    CASE WHEN u.password_hash LIKE 'scrypt$%' THEN 1 ELSE 0 END AS has_password,
                     o.name_kk AS oblast_name_kk, c.name_kk AS city_name_kk,
                     cl.name_kk AS clinic_name_kk, cl.code AS clinic_code
              FROM users u
@@ -311,45 +399,96 @@ apiRouter.post("/users", authMiddleware, (req, res) => {
     res.status(403).json({ error: "Бұл рөлді ашуға құқығыңыз жоқ / Not authorized to create this role" });
     return;
   }
-  if (!username || !full_name) {
-    res.status(400).json({ error: "Логин мен аты-жөні міндетті" });
+  const uname = String(username ?? "").trim();
+  if (!uname || !String(full_name ?? "").trim()) {
+    res.status(400).json({ error: "Логин мен аты-жөні міндетті / Логин и ФИО обязательны" });
+    return;
+  }
+  const pwErr = validatePassword(password);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
     return;
   }
 
-  // Enforce jurisdiction scoping
-  let targetOblast = oblast_id ? Number(oblast_id) : actor.oblast_id;
-  let targetCity = city_id ? Number(city_id) : actor.city_id;
-  let targetClinic = clinic_id ? Number(clinic_id) : actor.clinic_id;
+  // Resolve organization and enforce jurisdiction scoping
+  let targetClinic = clinic_id ? Number(clinic_id) : null;
+  let targetCity = city_id ? Number(city_id) : null;
+  let targetOblast = oblast_id ? Number(oblast_id) : null;
+
+  if (targetClinic) {
+    const cl = queryOne<{ city_id: number; oblast_id: number }>("SELECT city_id, oblast_id FROM clinics WHERE id = ?", targetClinic);
+    if (!cl) {
+      res.status(400).json({ error: "Емхана табылмады / Поликлиника не найдена" });
+      return;
+    }
+    targetCity = cl.city_id;
+    targetOblast = cl.oblast_id;
+  } else if (targetCity) {
+    const ct = queryOne<{ oblast_id: number }>("SELECT oblast_id FROM cities WHERE id = ?", targetCity);
+    if (!ct) {
+      res.status(400).json({ error: "Қала/аудан табылмады" });
+      return;
+    }
+    targetOblast = ct.oblast_id;
+  }
 
   if (actor.role === "oblast_admin") targetOblast = actor.oblast_id;
   if (actor.role === "city_admin") {
     targetOblast = actor.oblast_id;
     targetCity = actor.city_id;
   }
-  if (actor.role === "clinic_admin") {
+  if (actor.role === "clinic_admin" || actor.role === "clinic_leadership") {
     targetOblast = actor.oblast_id;
     targetCity = actor.city_id;
     targetClinic = actor.clinic_id;
+  }
+
+  const clinicLevel = ["clinic_leadership", "clinic_admin", "pharmacist", "doctor"].includes(role);
+  if (clinicLevel && !targetClinic) {
+    res.status(400).json({ error: "Емхананы таңдаңыз / Выберите поликлинику" });
+    return;
+  }
+  if (role === "city_admin" && !targetCity) {
+    res.status(400).json({ error: "Қала/ауданды таңдаңыз / Выберите город/район" });
+    return;
+  }
+  if (role === "oblast_admin" && !targetOblast) {
+    res.status(400).json({ error: "Облысты таңдаңыз / Выберите область" });
+    return;
+  }
+  if (actor.role === "oblast_admin" && targetClinic) {
+    const ok = queryOne<{ id: number }>("SELECT id FROM clinics WHERE id = ? AND oblast_id = ?", targetClinic, actor.oblast_id);
+    if (!ok) {
+      res.status(403).json({ error: "Бұл емхана сіздің облысыңызда емес" });
+      return;
+    }
+  }
+  if (actor.role === "city_admin" && targetClinic) {
+    const ok = queryOne<{ id: number }>("SELECT id FROM clinics WHERE id = ? AND city_id = ?", targetClinic, actor.city_id);
+    if (!ok) {
+      res.status(403).json({ error: "Бұл емхана сіздің қалаңызда емес" });
+      return;
+    }
   }
 
   try {
     const inserted = runSql(
       `INSERT INTO users (username, password_hash, full_name, role, oblast_id, city_id, clinic_id, specialty, is_active, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-      String(username).trim(),
-      hashPassword(String(password || "demo1234")),
+      uname,
+      hashPassword(String(password)),
       String(full_name).trim(),
       role,
       targetOblast ?? null,
-      targetCity ?? null,
-      targetClinic ?? null,
+      role === "oblast_admin" ? null : targetCity ?? null,
+      clinicLevel ? targetClinic : null,
       specialty ? String(specialty).trim() : null,
       actor.id
     );
     const created = loadUserById(Number(inserted.lastInsertRowid));
     res.status(201).json({ user: created });
   } catch (err) {
-    res.status(409).json({ error: "Мұндай логин бұрыннан бар / Username already exists" });
+    res.status(409).json({ error: "Мұндай логин бұрыннан бар / Такой логин уже существует" });
   }
 });
 
@@ -367,7 +506,31 @@ apiRouter.patch("/users/:id/toggle-active", authMiddleware, (req, res) => {
   }
   const nextActive = target.is_active ? 0 : 1;
   runSql("UPDATE users SET is_active = ? WHERE id = ?", nextActive, targetId);
-  res.json({ user: loadUserById(targetId) });
+  if (!nextActive) revokeAllSessions(targetId);
+  res.json({ user: loadUserById(targetId), sessionsRevoked: !nextActive });
+});
+
+apiRouter.post("/users/:id/reset-password", authMiddleware, (req, res) => {
+  const actor = req.user!;
+  const targetId = Number(req.params.id);
+  const target = loadUserById(targetId);
+  if (!target) {
+    res.status(404).json({ error: "Пайдаланушы табылмады" });
+    return;
+  }
+  if (!canManageUser(actor, target)) {
+    res.status(403).json({ error: "Бұл пайдаланушының құпиясөзін өзгертуге құқығыңыз жоқ" });
+    return;
+  }
+  const { new_password } = req.body ?? {};
+  const pwErr = validatePassword(new_password);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
+    return;
+  }
+  runSql("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(new_password), targetId);
+  revokeAllSessions(targetId);
+  res.json({ ok: true, user: loadUserById(targetId) });
 });
 
 // ---------------- EXECUTIVE DASHBOARD & CLINICAL DYNAMICS ----------------

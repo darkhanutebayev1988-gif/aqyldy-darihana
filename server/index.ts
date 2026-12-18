@@ -4,10 +4,11 @@ import path from "node:path";
 import fs from "node:fs";
 import { initSchema } from "./db";
 import { seedIfEmpty } from "./seed";
-import { apiRouter } from "./routes";
+import { apiRouter, migrateLegacyCredentials } from "./routes";
 
 initSchema();
 seedIfEmpty();
+migrateLegacyCredentials();
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -20,6 +21,11 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api", apiRouter);
+
+// Unknown API routes must return JSON 404, not the SPA fallback
+app.all("/api/*", (_req, res) => {
+  res.status(404).json({ error: "Not found" });
+});
 
 // Serve Vite-built frontend in production
 const clientDir = path.resolve(process.cwd(), "dist", "client");

@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { UserPlus, ShieldBan, ShieldCheck, Users } from "lucide-react";
+import { UserPlus, ShieldBan, ShieldCheck, Users, KeyRound } from "lucide-react";
 import { apiFetch } from "../api";
 import { ROLE_LABELS } from "../i18n";
 import type { Clinic, Lang, User, UserRole } from "../types";
+import type { OrgOption } from "../App";
 
 export const UsersPage: React.FC<{
   lang: Lang;
   user: User;
   clinics: Clinic[];
-}> = ({ lang, user, clinics }) => {
+  oblasts: OrgOption[];
+  cities: OrgOption[];
+}> = ({ lang, user, clinics, oblasts, cities }) => {
   const [users, setUsers] = useState<User[]>([]);
   const [creatableRoles, setCreatableRoles] = useState<UserRole[]>([]);
   const [loading, setLoading] = useState(true);
@@ -19,9 +22,13 @@ export const UsersPage: React.FC<{
     password: "",
     full_name: "",
     role: "" as UserRole | "",
-    clinic_id: user.clinic_id ? String(user.clinic_id) : clinics[0] ? String(clinics[0].id) : "",
+    clinic_id: user.clinic_id ? String(user.clinic_id) : "",
+    oblast_id: user.oblast_id ? String(user.oblast_id) : "",
+    city_id: user.city_id ? String(user.city_id) : "",
     specialty: ""
   });
+  const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
 
   const load = () => {
     setLoading(true);
@@ -43,19 +50,50 @@ export const UsersPage: React.FC<{
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      if (form.password.length < 8) {
+        setMsg(lang === "kk" ? "Бастапқы құпиясөз кемінде 8 таңбадан тұруы керек" : "Начальный пароль должен содержать минимум 8 символов");
+        return;
+      }
       await apiFetch("/users", {
         method: "POST",
         body: JSON.stringify({
           username: form.username,
-          password: form.password || "demo1234",
+          password: form.password,
           full_name: form.full_name,
           role: form.role,
           clinic_id: form.clinic_id ? Number(form.clinic_id) : null,
+          oblast_id: form.oblast_id ? Number(form.oblast_id) : null,
+          city_id: form.city_id ? Number(form.city_id) : null,
           specialty: form.specialty
         })
       });
       setForm({ ...form, username: "", password: "", full_name: "", specialty: "" });
       setMsg(lang === "kk" ? "Жаңа пайдаланушы сәтті ашылды!" : "Новый пользователь успешно создан!");
+      load();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Error");
+    }
+  };
+
+  const submitReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (resetPassword.length < 8) {
+      setMsg(lang === "kk" ? "Жаңа құпиясөз кемінде 8 таңбадан тұруы керек" : "Новый пароль должен содержать минимум 8 символов");
+      return;
+    }
+    try {
+      await apiFetch(`/users/${resetTarget.id}/reset-password`, {
+        method: "POST",
+        body: JSON.stringify({ new_password: resetPassword })
+      });
+      setMsg(
+        lang === "kk"
+          ? `${resetTarget.full_name} үшін жаңа құпиясөз орнатылды, оның барлық сессиялары жабылды.`
+          : `Для ${resetTarget.full_name} установлен новый пароль, все его сессии закрыты.`
+      );
+      setResetTarget(null);
+      setResetPassword("");
       load();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Error");
@@ -123,7 +161,10 @@ export const UsersPage: React.FC<{
               type="password"
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
-              placeholder={lang === "kk" ? "Құпиясөз (әдепкі: demo1234)" : "Пароль (по умолч.: demo1234)"}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              placeholder={lang === "kk" ? "Бастапқы құпиясөз (кемінде 8 таңба)" : "Начальный пароль (минимум 8 символов)"}
               className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
             />
             <select
@@ -137,16 +178,47 @@ export const UsersPage: React.FC<{
                 </option>
               ))}
             </select>
-            {clinics.length > 0 && !user.clinic_id && (
+            {form.role === "oblast_admin" && user.role === "republic_admin" && (
               <select
+                required
+                value={form.oblast_id}
+                onChange={(e) => setForm({ ...form, oblast_id: e.target.value })}
+                className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              >
+                <option value="">{lang === "kk" ? "— Облысты таңдаңыз —" : "— Выберите область —"}</option>
+                {oblasts.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {lang === "kk" ? o.name_kk : o.name_ru}
+                  </option>
+                ))}
+              </select>
+            )}
+            {form.role === "city_admin" && !user.city_id && (
+              <select
+                required
+                value={form.city_id}
+                onChange={(e) => setForm({ ...form, city_id: e.target.value })}
+                className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              >
+                <option value="">{lang === "kk" ? "— Қала / ауданды таңдаңыз —" : "— Выберите город / район —"}</option>
+                {cities.map((ct) => (
+                  <option key={ct.id} value={ct.id}>
+                    {lang === "kk" ? ct.name_kk : ct.name_ru}
+                  </option>
+                ))}
+              </select>
+            )}
+            {["clinic_leadership", "clinic_admin"].includes(form.role) && !user.clinic_id && (
+              <select
+                required
                 value={form.clinic_id}
                 onChange={(e) => setForm({ ...form, clinic_id: e.target.value })}
                 className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
               >
-                <option value="">{lang === "kk" ? "— Мекеме таңдаңыз —" : "— Выберите клинику —"}</option>
-                {clinics.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {lang === "kk" ? c.name_kk : c.name_ru}
+                <option value="">{lang === "kk" ? "— Емхананы таңдаңыз —" : "— Выберите поликлинику —"}</option>
+                {clinics.map((cl) => (
+                  <option key={cl.id} value={cl.id}>
+                    {lang === "kk" ? cl.name_kk : cl.name_ru}
                   </option>
                 ))}
               </select>
@@ -213,6 +285,17 @@ export const UsersPage: React.FC<{
                     </td>
                     <td className="px-4 py-3 text-right">
                       {u.canManage ? (
+                        <div className="flex justify-end gap-1.5 flex-wrap">
+                        <button
+                          onClick={() => {
+                            setResetTarget(u);
+                            setResetPassword("");
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          {lang === "kk" ? "Құпиясөзді қалпына келтіру" : "Сбросить пароль"}
+                        </button>
                         <button
                           onClick={() => toggleActive(u)}
                           className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
@@ -225,6 +308,7 @@ export const UsersPage: React.FC<{
                             ? lang === "kk" ? "Бұғаттау" : "Заблокировать"
                             : lang === "kk" ? "Белсендіру" : "Разблокировать"}
                         </button>
+                        </div>
                       ) : (
                         <span className="text-xs text-slate-400">—</span>
                       )}
@@ -236,6 +320,44 @@ export const UsersPage: React.FC<{
           </div>
         )}
       </div>
+      {resetTarget && (
+        <div className="fixed inset-0 z-40 bg-slate-900/40 flex items-center justify-center p-4" onClick={() => setResetTarget(null)}>
+          <form
+            onSubmit={submitReset}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-lg p-5 space-y-3"
+          >
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-emerald-600" />
+              {lang === "kk" ? "Құпиясөзді қалпына келтіру" : "Сброс пароля"}
+            </h3>
+            <p className="text-xs text-slate-500">
+              {resetTarget.full_name} (@{resetTarget.username}).{" "}
+              {lang === "kk"
+                ? "Жаңа құпиясөзді орнатып, оны қызметкерге қауіпсіз жолмен жеткізіңіз."
+                : "Задайте новый пароль и передайте его сотруднику безопасным способом."}
+            </p>
+            <input
+              required
+              type="password"
+              minLength={8}
+              autoComplete="new-password"
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+              placeholder={lang === "kk" ? "Жаңа құпиясөз (кемінде 8 таңба)" : "Новый пароль (минимум 8 символов)"}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setResetTarget(null)} className="flex-1 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-700">
+                {lang === "kk" ? "Болдырмау" : "Отмена"}
+              </button>
+              <button type="submit" className="flex-1 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">
+                {lang === "kk" ? "Сақтау" : "Сохранить"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
