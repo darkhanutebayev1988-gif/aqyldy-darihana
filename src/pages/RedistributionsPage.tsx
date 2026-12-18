@@ -4,13 +4,16 @@ import { apiFetch } from "../api";
 import { formatKzt } from "../i18n";
 import type { Lang, RedistributionRequest, RedistributionSuggestion, User } from "../types";
 import { EmptyRow } from "../components/EmptyState";
+import { CatalogPrompt } from "../components/CatalogPrompt";
+
 
 interface RedistResponse {
   requests: RedistributionRequest[];
   suggestions: RedistributionSuggestion[];
+  activeCatalogCount?: number;
 }
 
-export const RedistributionsPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user }) => {
+export const RedistributionsPage: React.FC<{ lang: Lang; user: User; onNavigate?: (tab: string) => void }> = ({ lang, user, onNavigate }) => {
   const [data, setData] = useState<RedistResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
@@ -70,6 +73,7 @@ export const RedistributionsPage: React.FC<{ lang: Lang; user: User }> = ({ lang
 
   return (
     <div className="space-y-6">
+      {data && data.activeCatalogCount === 0 && <CatalogPrompt lang={lang} onOpenCatalog={onNavigate ? () => onNavigate("catalog") : undefined} />}
       <div>
         <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
           {lang === "kk" ? "Артық және тапшы дәрілерді қайта бөлу" : "Умное перераспределение излишков и дефицита"}

@@ -4,6 +4,8 @@ import { apiFetch } from "../api";
 import { CANCEL_REASON_LABELS } from "../i18n";
 import type { CancelReason, DrugReservationSummary, Lang, RegimenEvent, User } from "../types";
 import { EmptyBlock } from "../components/EmptyState";
+import { CatalogPrompt } from "../components/CatalogPrompt";
+
 
 interface DoctorQuota {
   id: number;
@@ -21,9 +23,10 @@ interface WorkspaceResponse {
   availability: DrugReservationSummary[];
   myQuotas: DoctorQuota[];
   myEvents: RegimenEvent[];
+  activeCatalogCount?: number;
 }
 
-export const DoctorPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user }) => {
+export const DoctorPage: React.FC<{ lang: Lang; user: User; onNavigate?: (tab: string) => void }> = ({ lang, user, onNavigate }) => {
   const [data, setData] = useState<WorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedQuotaId, setSelectedQuotaId] = useState<string>("");
@@ -101,6 +104,8 @@ export const DoctorPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user })
           <button onClick={() => setFeedback(null)} className="text-xs underline">OK</button>
         </div>
       )}
+
+      {data.availability && data.activeCatalogCount === 0 && <CatalogPrompt lang={lang} onOpenCatalog={onNavigate ? () => onNavigate("catalog") : undefined} />}
 
       {/* Real-time Clinic Drug Availability */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">

@@ -2,12 +2,15 @@ import express from "express";
 import cors from "cors";
 import path from "node:path";
 import fs from "node:fs";
-import { initSchema } from "./db";
+import { initSchema, migrateCatalogSchema } from "./db";
+import { ensureCatalogReference } from "./catalog";
 import { cleanupLegacyDemoDataOnce, seedIfEmpty } from "./seed";
 import { apiRouter, migrateLegacyCredentials } from "./routes";
 
 initSchema();
+migrateCatalogSchema();
 seedIfEmpty();
+ensureCatalogReference();
 cleanupLegacyDemoDataOnce();
 migrateLegacyCredentials();
 

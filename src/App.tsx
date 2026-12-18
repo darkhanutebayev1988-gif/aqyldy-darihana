@@ -12,7 +12,8 @@ import {
   ShieldCheck,
   Building2,
   LogOut,
-  KeyRound
+  KeyRound,
+  BookOpen
 } from "lucide-react";
 import { apiFetch, clearStoredToken, getStoredToken, setStoredToken, setUnauthorizedHandler } from "./api";
 import { ROLE_LABELS, T } from "./i18n";
@@ -24,9 +25,10 @@ import { RedistributionsPage } from "./pages/RedistributionsPage";
 import { ImportPage } from "./pages/ImportPage";
 import { DoctorPage } from "./pages/DoctorPage";
 import { UsersPage } from "./pages/UsersPage";
+import { CatalogPage } from "./pages/CatalogPage";
 import { AuthScreen, ChangePasswordModal } from "./pages/AuthScreens";
 
-type TabId = "dashboard" | "quotas" | "stock" | "redistributions" | "import" | "doctor" | "users";
+type TabId = "dashboard" | "quotas" | "stock" | "redistributions" | "import" | "doctor" | "users" | "catalog";
 
 export interface OrgOption {
   id: number;
@@ -132,6 +134,7 @@ export const App: React.FC = () => {
     { id: "stock", label: T.nav.stock, icon: <Package className="w-4 h-4" />, show: true },
     { id: "redistributions", label: T.nav.redistributions, icon: <ArrowRightLeft className="w-4 h-4" />, show: user?.role !== "doctor" },
     { id: "import", label: T.nav.import, icon: <Upload className="w-4 h-4" />, show: user?.role !== "doctor" },
+    { id: "catalog", label: { kk: "Анықтамалық / Каталог", ru: "Справочник / Каталог" }, icon: <BookOpen className="w-4 h-4" />, show: true },
     { id: "users", label: T.nav.users, icon: <Users className="w-4 h-4" />, show: user?.role !== "doctor" && user?.role !== "pharmacist" }
   ];
 
@@ -263,11 +266,12 @@ export const App: React.FC = () => {
         {/* Main Content */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto overflow-x-hidden">
           {activeTab === "dashboard" && <DashboardPage lang={lang} user={user} onNavigate={(tab) => setActiveTab(tab as TabId)} />}
-          {activeTab === "quotas" && <QuotasPage lang={lang} user={user} />}
-          {activeTab === "stock" && <StockPage lang={lang} user={user} />}
-          {activeTab === "redistributions" && <RedistributionsPage lang={lang} user={user} />}
+          {activeTab === "quotas" && <QuotasPage lang={lang} user={user} onNavigate={(tab) => setActiveTab(tab as TabId)} />}
+          {activeTab === "stock" && <StockPage lang={lang} user={user} onNavigate={(tab) => setActiveTab(tab as TabId)} />}
+          {activeTab === "redistributions" && <RedistributionsPage lang={lang} user={user} onNavigate={(tab) => setActiveTab(tab as TabId)} />}
           {activeTab === "import" && <ImportPage lang={lang} user={user} />}
-          {activeTab === "doctor" && <DoctorPage lang={lang} user={user} />}
+          {activeTab === "doctor" && <DoctorPage lang={lang} user={user} onNavigate={(tab) => setActiveTab(tab as TabId)} />}
+          {activeTab === "catalog" && <CatalogPage lang={lang} user={user} />}
           {activeTab === "users" && <UsersPage lang={lang} user={user} clinics={clinics} oblasts={oblasts} cities={cities} />}
         </main>
       </div>

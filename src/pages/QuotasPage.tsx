@@ -5,6 +5,8 @@ import { formatKzt } from "../i18n";
 import { exportSupplementalRequestExcel } from "../utils/excelParser";
 import type { DrugReservationSummary, Lang, RegimenEvent, User } from "../types";
 import { EmptyRow } from "../components/EmptyState";
+import { CatalogPrompt } from "../components/CatalogPrompt";
+
 
 interface QuotaRecord {
   id: number;
@@ -28,9 +30,10 @@ interface QuotasResponse {
   quotas: QuotaRecord[];
   openReleases: RegimenEvent[];
   drugs: Array<{ id: number; mnn: string; description: string; packing: string; unit_type: string; category: string }>;
+  activeCatalogCount?: number;
 }
 
-export const QuotasPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user }) => {
+export const QuotasPage: React.FC<{ lang: Lang; user: User; onNavigate?: (tab: string) => void }> = ({ lang, user, onNavigate }) => {
   const [data, setData] = useState<QuotasResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -111,6 +114,7 @@ export const QuotasPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user })
 
   return (
     <div className="space-y-6">
+      {data && data.activeCatalogCount === 0 && <CatalogPrompt lang={lang} onOpenCatalog={onNavigate ? () => onNavigate("catalog") : undefined} />}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">

@@ -1,17 +1,70 @@
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import fs from "node:fs";
+import { PgSync } from "./pg-sync";
+
+export const usingPostgres = Boolean(process.env.DATABASE_URL);
 
 const dbPath = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
   : path.resolve(process.cwd(), "data", "aqyldy.db");
 
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+let sqlite: DatabaseSync | null = null;
+let pg: PgSync | null = null;
 
-export const db = new DatabaseSync(dbPath);
+if (usingPostgres) {
+  pg = new PgSync(process.env.DATABASE_URL!);
+  console.log("Database: PostgreSQL (DATABASE_URL)");
+} else {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  sqlite = new DatabaseSync(dbPath);
+  sqlite.exec("PRAGMA journal_mode = WAL;");
+  sqlite.exec("PRAGMA foreign_keys = ON;");
+  console.log("Database: SQLite (" + dbPath + ")");
+}
 
-db.exec("PRAGMA journal_mode = WAL;");
-db.exec("PRAGMA foreign_keys = ON;");
+/** Tables whose primary key is not a serial "id" column. */
+const NO_SERIAL_ID = new Set(["sessions", "login_attempts", "app_meta", "org_active_catalog"]);
+
+/** Converts SQLite SQL dialect to PostgreSQL. */
+export function toPostgresSql(sql: string): string {
+  let out = "";
+  let n = 0;
+  let inStr = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") inStr = !inStr;
+    if (ch === "?" && !inStr) {
+      n++;
+      out += "$" + n;
+    } else {
+      out += ch;
+    }
+  }
+  return out
+    .replace(/INTEGER PRIMARY KEY AUTOINCREMENT/g, "SERIAL PRIMARY KEY")
+    .replace(/datetime\('now'\)/g, "to_char((NOW() AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI:SS')")
+    .replace(/BEGIN IMMEDIATE/g, "BEGIN");
+}
+
+function preparePgStatement(sql: string): string {
+  let text = toPostgresSql(sql);
+  const m = /^\s*INSERT\s+INTO\s+"?(\w+)"?/i.exec(text);
+  if (m && !NO_SERIAL_ID.has(m[1].toLowerCase()) && !/RETURNING/i.test(text)) {
+    text = text.replace(/;?\s*$/, "") + " RETURNING id";
+  }
+  return text;
+}
+
+export const db = {
+  exec(sql: string): void {
+    if (pg) {
+      pg.query(toPostgresSql(sql));
+      return;
+    }
+    sqlite!.exec(sql);
+  }
+};
 
 export function initSchema(): void {
   db.exec(`
@@ -186,16 +239,63 @@ export function initSchema(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+  if (pg) {
+    // login_attempts stores epoch milliseconds, which overflow 32-bit INTEGER
+    pg.query("ALTER TABLE login_attempts ALTER COLUMN first_failed_at TYPE BIGINT");
+    pg.query("ALTER TABLE login_attempts ALTER COLUMN locked_until TYPE BIGINT");
+  }
+}
+
+/** Adds a column if it does not exist yet (idempotent migration for existing DBs). */
+export function ensureColumn(table: string, column: string, definition: string): void {
+  let cols: Array<{ name: string }>;
+  if (pg) {
+    cols = pg.query("SELECT column_name AS name FROM information_schema.columns WHERE table_name = $1", [table]).rows as Array<{ name: string }>;
+  } else {
+    cols = sqlite!.prepare(`PRAGMA table_info(TBL)`).all() as Array<{ name: string }>;
+  }
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+export function migrateCatalogSchema(): void {
+  ensureColumn("drugs", "is_active", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("drugs", "therapeutic_group", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("drugs", "nosology", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("drugs", "is_custom", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("drugs", "trade_names", "TEXT DEFAULT ''");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS org_active_catalog (
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      drug_id INTEGER NOT NULL REFERENCES drugs(id) ON DELETE CASCADE,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (clinic_id, drug_id)
+    );
+  `);
+}
+
+function normalizeParams(params: unknown[]): unknown[] {
+  return params.map((p) => (p === undefined ? null : typeof p === "boolean" ? (p ? 1 : 0) : p));
 }
 
 export function queryAll<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T[] {
-  return db.prepare(sql).all(...(params as never[])) as unknown as T[];
+  if (pg) return pg.query(toPostgresSql(sql), normalizeParams(params)).rows as T[];
+  return sqlite!.prepare(sql).all(...(params as never[])) as unknown as T[];
 }
 
 export function queryOne<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T | undefined {
-  return db.prepare(sql).get(...(params as never[])) as unknown as T | undefined;
+  if (pg) return pg.query(toPostgresSql(sql), normalizeParams(params)).rows[0] as T | undefined;
+  return sqlite!.prepare(sql).get(...(params as never[])) as unknown as T | undefined;
 }
 
 export function runSql(sql: string, ...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint } {
-  return db.prepare(sql).run(...(params as never[]));
+  if (pg) {
+    const res = pg.query(preparePgStatement(sql), normalizeParams(params));
+    const id = res.rows[0] && "id" in res.rows[0] ? Number(res.rows[0].id) : 0;
+    return { changes: res.rowCount, lastInsertRowid: id };
+  }
+  return sqlite!.prepare(sql).run(...(params as never[]));
 }

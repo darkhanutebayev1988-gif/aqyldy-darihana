@@ -4,6 +4,8 @@ import { apiFetch } from "../api";
 import { formatKzt } from "../i18n";
 import type { Lang, StockBatch, User } from "../types";
 import { EmptyRow } from "../components/EmptyState";
+import { CatalogPrompt } from "../components/CatalogPrompt";
+
 
 interface StockResponse {
   batches: StockBatch[];
@@ -13,9 +15,10 @@ interface StockResponse {
     greenValueKzt: number;
     atRiskKzt: number;
   };
+  activeCatalogCount?: number;
 }
 
-export const StockPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user }) => {
+export const StockPage: React.FC<{ lang: Lang; user: User; onNavigate?: (tab: string) => void }> = ({ lang, user, onNavigate }) => {
   const [data, setData] = useState<StockResponse | null>(null);
   const [category, setCategory] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -80,6 +83,8 @@ export const StockPage: React.FC<{ lang: Lang; user: User }> = ({ lang, user }) 
           </button>
         ))}
       </div>
+
+      {data && data.activeCatalogCount === 0 && <CatalogPrompt lang={lang} onOpenCatalog={onNavigate ? () => onNavigate("catalog") : undefined} />}
 
       {/* Risk Summary Cards */}
       {data && (

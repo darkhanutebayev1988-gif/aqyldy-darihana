@@ -21,6 +21,13 @@ import {
   type UserRole
 } from "./auth";
 import {
+  activateForClinic,
+  activeDrugIdsForScope,
+  isClinicLevel,
+  scopeActiveSql,
+  setActivation
+} from "./activation";
+import {
   excelImportAdapter,
   isloApiAdapter,
   type SanitizedPrescriptionRow,
@@ -464,6 +471,131 @@ apiRouter.post("/orgs/clinics", authMiddleware, (req, res) => {
   } catch {
     res.status(409).json({ error: "Мұндай код бұрыннан бар / Такой код уже существует" });
   }
+});
+
+
+// ---------------- CATALOG / DIRECTORY WITH CHECKBOX ACTIVATION ----------------
+
+function canEditCatalog(user: AuthUser): boolean {
+  return user.role !== "doctor";
+}
+
+apiRouter.get("/catalog", authMiddleware, (req, res) => {
+  const user = req.user!;
+  const scope = scopeActiveSql(user, "d");
+  const items = queryAll<{
+    id: number;
+    mnn: string;
+    description: string;
+    packing: string;
+    unit_type: string;
+    category: string;
+    storage_temp: string;
+    therapeutic_group: string;
+    nosology: string;
+    icd10_default: string;
+    is_custom: number;
+    global_active: number;
+    is_active: number;
+  }>(
+    `SELECT d.id, d.mnn, d.description, d.packing, d.unit_type, d.category, d.storage_temp,
+            d.therapeutic_group, d.nosology, d.icd10_default, d.is_custom,
+            d.trade_names, d.is_active AS global_active, ${scope} AS is_active
+     FROM drugs d
+     ORDER BY d.therapeutic_group, d.mnn, d.description`
+  );
+  res.json({
+    items,
+    total: items.length,
+    selected: items.filter((i) => Number(i.is_active) === 1).length,
+    scope: isClinicLevel(user) ? "clinic" : user.role,
+    clinic_id: isClinicLevel(user) ? user.clinic_id : null,
+    canEdit: canEditCatalog(user)
+  });
+});
+
+apiRouter.patch("/catalog/:id/toggle", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!canEditCatalog(user)) {
+    res.status(403).json({ error: "Дәрігер анықтамалықты өзгерте алмайды / Врач не может изменять справочник" });
+    return;
+  }
+  const id = Number(req.params.id);
+  const drug = queryOne<{ id: number }>("SELECT id FROM drugs WHERE id = ?", id);
+  if (!drug) {
+    res.status(404).json({ error: "Позиция табылмады / Позиция не найдена" });
+    return;
+  }
+  let active: boolean;
+  if (typeof req.body?.is_active === "boolean" || typeof req.body?.is_active === "number") {
+    active = Boolean(Number(req.body.is_active));
+  } else {
+    const cur = queryOne<{ a: number }>(`SELECT ${scopeActiveSql(user, "d")} AS a FROM drugs d WHERE d.id = ?`, id);
+    active = !(cur && Number(cur.a) === 1);
+  }
+  setActivation(user, [id], active);
+  res.json({ ok: true, id, is_active: active ? 1 : 0 });
+});
+
+apiRouter.post("/catalog/bulk-toggle", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!canEditCatalog(user)) {
+    res.status(403).json({ error: "Дәрігер анықтамалықты өзгерте алмайды / Врач не может изменять справочник" });
+    return;
+  }
+  const ids: number[] = Array.isArray(req.body?.ids) ? req.body.ids.map((x: unknown) => Number(x)).filter((x: number) => x > 0) : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: "Позициялар таңдалмаған / Не выбраны позиции" });
+    return;
+  }
+  const active = Boolean(req.body?.is_active);
+  const changed = setActivation(user, ids, active);
+  res.json({ ok: true, changed, is_active: active ? 1 : 0 });
+});
+
+apiRouter.post("/catalog", authMiddleware, (req, res) => {
+  const user = req.user!;
+  if (!canEditCatalog(user)) {
+    res.status(403).json({ error: "Дәрігер анықтамалықты өзгерте алмайды / Врач не может изменять справочник" });
+    return;
+  }
+  const b = req.body ?? {};
+  const mnn = String(b.mnn ?? "").trim();
+  const description = String(b.description ?? "").trim();
+  if (!mnn || !description) {
+    res.status(400).json({ error: "МНН және доза/форма міндетті / Нужны МНН и дозировка/форма" });
+    return;
+  }
+  const category = ["drug", "vaccine", "medical_device", "consumable"].includes(b.category) ? b.category : "drug";
+  const unit = ["Упаковка", "Доза", "Штука", "Флакон", "Шприц"].includes(b.unit_type) ? b.unit_type : "Упаковка";
+  const storage = String(b.storage_temp ?? "").trim() || (category === "vaccine" ? "+2..+8°C" : "+15..+25°C");
+  const groupKk = String(b.group_kk ?? "").trim();
+  const groupRu = String(b.group_ru ?? groupKk).trim();
+  const group = groupKk ? `${groupKk}||${groupRu}` : "Басқа / Қосымша||Прочее / Дополнительно";
+  const dup = queryOne<{ id: number }>("SELECT id FROM drugs WHERE LOWER(mnn) = LOWER(?) AND LOWER(description) = LOWER(?)", mnn, description);
+  if (dup) {
+    res.status(409).json({ error: "Мұндай позиция анықтамалықта бұрыннан бар / Такая позиция уже есть в справочнике", id: dup.id });
+    return;
+  }
+  const ins = runSql(
+    `INSERT INTO drugs (mnn, description, packing, unit, unit_type, category, storage_temp, attributes_json, unit_price_kzt, icd10_default, therapeutic_group, nosology, is_active, is_custom, trade_names)
+     VALUES (?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, 0, 1, ?)`,
+    mnn,
+    description,
+    String(b.packing ?? "").trim() || "№1",
+    unit,
+    unit,
+    category,
+    storage,
+    Math.max(0, Number(b.unit_price_kzt) || 0),
+    String(b.nosology ?? "").trim(),
+    group,
+    String(b.nosology ?? "").trim(),
+    String(b.trade_names ?? "").trim()
+  );
+  const id = Number(ins.lastInsertRowid);
+  if (b.is_active) setActivation(user, [id], true);
+  res.status(201).json({ ok: true, id });
 });
 
 // ---------------- USER MANAGEMENT (HIERARCHICAL 7-ROLE RBAC) ----------------
@@ -929,13 +1061,17 @@ apiRouter.get("/quotas/analysis", authMiddleware, (req, res) => {
     ...clinicIds
   );
 
-  const drugs = queryAll("SELECT id, mnn, description, packing, unit_type, category FROM drugs ORDER BY category, mnn");
+  const activeIds = activeDrugIdsForScope(user);
+  const drugs = queryAll<{ id: number }>(
+    `SELECT d.id, d.mnn, d.description, d.packing, d.unit_type, d.category, d.trade_names FROM drugs d WHERE ${scopeActiveSql(user, "d")} = 1 ORDER BY d.category, d.mnn`
+  );
 
   res.json({
-    summary,
+    summary: summary.filter((r) => activeIds.has(r.drug_id)),
     quotas,
     openReleases,
-    drugs
+    drugs,
+    activeCatalogCount: activeIds.size
   });
 });
 
@@ -1211,8 +1347,10 @@ apiRouter.get("/stock", authMiddleware, (req, res) => {
     };
   });
 
+  const activeIds = activeDrugIdsForScope(user);
   res.json({
-    batches: enriched,
+    batches: enriched.filter((b) => activeIds.has(b.drug_id)),
+    activeCatalogCount: activeIds.size,
     totals: {
       redValueKzt,
       amberValueKzt,
@@ -1330,7 +1468,13 @@ apiRouter.get("/redistributions", authMiddleware, (req, res) => {
 
   suggestions.sort((a, b) => a.days_left - b.days_left || b.estimated_savings_kzt - a.estimated_savings_kzt);
 
-  res.json({ requests, suggestions: suggestions.slice(0, 12) });
+  const activeIds = activeDrugIdsForScope(user);
+  res.json({
+    requests,
+    suggestions: suggestions.filter((sg) => activeIds.has(sg.drug_id)).slice(0, 12),
+    drugs: queryAll(`SELECT d.id, d.mnn, d.description, d.unit_type, d.category FROM drugs d WHERE ${scopeActiveSql(user, "d")} = 1 ORDER BY d.mnn`),
+    activeCatalogCount: activeIds.size
+  });
 });
 
 apiRouter.post("/redistributions", authMiddleware, (req, res) => {
@@ -1515,6 +1659,8 @@ apiRouter.post("/import/prescriptions", authMiddleware, (req, res) => {
         drug = { id: Number(ins.lastInsertRowid) };
       }
 
+      activateForClinic(clinicId, drug.id, user.id);
+
       const activeQuota = queryOne<{ id: number; reserved_packs: number }>(
         "SELECT id, reserved_packs FROM quotas WHERE clinic_id = ? AND patient_code = ? AND drug_id = ? AND status != 'cancelled' LIMIT 1",
         clinicId,
@@ -1633,6 +1779,7 @@ apiRouter.post("/import/stock", authMiddleware, (req, res) => {
         drug = { id: Number(ins.lastInsertRowid) };
       }
 
+      activateForClinic(clinicId, drug.id, user.id);
       runSql(
         `INSERT INTO stock_batches (clinic_id, drug_id, batch_number, packs, unit_price_kzt, expiry_date)
          VALUES (?, ?, ?, ?, ?, ?)`,
@@ -1696,5 +1843,6 @@ apiRouter.get("/doctor/workspace", authMiddleware, (req, res) => {
     clinicId
   );
 
-  res.json({ availability, myQuotas, myEvents });
+  const activeIds = activeDrugIdsForScope(user);
+  res.json({ availability: availability.filter((a) => activeIds.has(a.drug_id)), myQuotas, myEvents, activeCatalogCount: activeIds.size });
 });
